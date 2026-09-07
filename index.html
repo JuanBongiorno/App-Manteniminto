@@ -99,6 +99,27 @@
         }
         .card.listo { border-left-color: var(--verde); }
 
+        .grupo-titulo {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin: 20px 0 10px;
+            font-size: 0.85rem;
+            font-weight: bold;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            color: var(--blanco);
+            border-bottom: 1px solid rgba(255,255,255,0.25);
+            padding-bottom: 6px;
+        }
+        .grupo-titulo .contador {
+            margin-left: auto;
+            background: rgba(255,255,255,0.15);
+            border-radius: 10px;
+            padding: 2px 8px;
+            font-size: 0.75rem;
+        }
+
         .status-light {
             width: 12px; height: 12px; border-radius: 50%;
             display: inline-block; margin-right: 10px;
@@ -283,7 +304,7 @@
         <!-- MODIFICACIÓN: Contenedor de filtros -->
         <div style="display: flex; flex-direction: column; gap: 10px; margin-bottom: 15px;">
             <input type="date" id="search-date" onchange="renderPedidos()" placeholder="Filtrar por fecha">
-            <input type="text" id="search-machine" onkeyup="renderPedidos()" placeholder="Buscar por ID de Máquina / Dispenser">
+            <input type="text" id="search-machine" onkeyup="renderPedidos()" placeholder="Buscar por ID de Máquina o Nombre">
             <!-- AGREGADO: Botón para resetear filtros -->
             <button onclick="resetearFiltros()" style="padding: 8px; font-size: 0.8rem; background: #666;"><i class="fas fa-undo"></i> Limpiar Filtros</button>
         </div>
@@ -305,6 +326,16 @@
         <h2 style="margin: 15px 0;">Finalizar Trabajo</h2>
         
         <div id="info-equipo-completa" class="info-box-tech"></div>
+
+        <label>Fecha de Reparación (hoy):</label>
+        <input type="date" id="tech_fecha_reparacion" readonly style="background:#e9ecef; cursor:not-allowed;">
+
+        <label>Técnico que realiza el trabajo:</label>
+        <select id="tech_nombre_tecnico">
+            <option value="">-- Seleccionar técnico --</option>
+            <option value="GAMBOA">GAMBOA</option>
+            <option value="HERLEIN">HERLEIN</option>
+        </select>
 
         <textarea id="tech_obs" placeholder="Observaciones del técnico" required></textarea>
         <textarea id="tech_acciones" placeholder="Acciones realizadas" required></textarea>
@@ -523,14 +554,17 @@
         if(!container) return;
         
         const filterDate = document.getElementById('search-date').value;
-        const filterMachine = document.getElementById('search-machine').value.toLowerCase();
+        const filterText = document.getElementById('search-machine').value.toLowerCase().trim();
         
         container.innerHTML = "";
         
         const filtered = pedidos.filter(p => {
             const matchDate = filterDate ? p.fecha === filterDate : true;
-            const matchMachine = filterMachine ? (p.dispenser_id && p.dispenser_id.toString().toLowerCase().includes(filterMachine)) : true;
-            return matchDate && matchMachine;
+            const campos = [p.dispenser_id, p.cliente_usuario, p.contacto, p.sector, p.lugar, p.tech_responsable, p.tecnico];
+            const matchTexto = filterText
+                ? campos.some(c => c && c.toString().toLowerCase().includes(filterText))
+                : true;
+            return matchDate && matchTexto;
         });
 
         if(filtered.length === 0) {
@@ -538,17 +572,41 @@
             return;
         }
 
-        filtered.forEach((p) => {
+        const pendientes = filtered.filter(p => p.estado !== 'VERDE').sort(ordenarPorFechaDesc);
+        const finalizados = filtered.filter(p => p.estado === 'VERDE').sort(ordenarPorFechaDesc);
+
+        const crearCard = (p) => {
             const card = document.createElement('div');
             card.className = `card ${p.estado === 'VERDE' ? 'listo' : ''}`;
             card.onclick = () => verDetalle(p);
+            const fechaRep = p.fecha_reparacion ? ` | Reparado: ${p.fecha_reparacion}` : '';
             card.innerHTML = `
                 <span class="status-light ${p.estado === 'VERDE' ? 'bg-green' : 'bg-yellow'}"></span>
                 <strong>ID: ${p.dispenser_id}</strong> - ${p.cliente_usuario}<br>
-                <small>${p.fecha} | ${p.sector || 'Sin Sector'}</small>
+                <small>${p.fecha} | ${p.sector || 'Sin Sector'}${fechaRep}</small>
             `;
             container.appendChild(card);
-        });
+        };
+
+        const agregarGrupo = (titulo, icono, lista) => {
+            if(lista.length === 0) return;
+            const h = document.createElement('div');
+            h.className = 'grupo-titulo';
+            h.innerHTML = `<i class="fas ${icono}"></i> ${titulo} <span class="contador">${lista.length}</span>`;
+            container.appendChild(h);
+            lista.forEach(crearCard);
+        };
+
+        agregarGrupo('Pendientes', 'fa-clock', pendientes);
+        agregarGrupo('Finalizados', 'fa-check-circle', finalizados);
+    }
+
+    // Ordena del más reciente al más antiguo
+    function ordenarPorFechaDesc(a, b) {
+        const fa = a.fecha_reparacion || a.fecha || '';
+        const fb = b.fecha_reparacion || b.fecha || '';
+        if(fb !== fa) return fb.localeCompare(fa);
+        return (b.id || 0) - (a.id || 0);
     }
 
     function renderPedidosTech() {
@@ -586,6 +644,7 @@
             <p>Extra: ${p.extra || '---'}</p>
         `;
         showSection('cierre-tech-view');
+        document.getElementById('tech_fecha_reparacion').value = new Date().toISOString().split('T')[0];
         signaturePad.clear();
     }
 
@@ -597,6 +656,10 @@
         const apellido = document.getElementById('tech_resp_apellido').value;
         const fotoInput = document.getElementById('tech_foto');
         const estado = document.getElementById('tech_estado_final').value;
+        const fechaReparacion = document.getElementById('tech_fecha_reparacion').value || new Date().toISOString().split('T')[0];
+        const tecnico = document.getElementById('tech_nombre_tecnico').value;
+
+        if(!tecnico) return alert("Seleccioná qué técnico realiza el trabajo.");
 
         if(!obs || !acciones || !nombre || fotoInput.files.length === 0 || signaturePad.isEmpty()) {
             return alert("Falta foto, firma o datos obligatorios.");
@@ -615,6 +678,8 @@
                 tech_obs: obs,
                 tech_acciones: acciones,
                 tech_responsable: `${nombre} ${apellido}`,
+                fecha_reparacion: fechaReparacion,
+                tecnico: tecnico,
                 tech_foto_base64: fotoBase64, 
                 tech_firma_base64: firmaBase64,
                 estado: estado,
@@ -626,7 +691,7 @@
 
             pedidos = pedidos.map(p => {
                 if(p.id === currentPedidoId) {
-                    return {...p, estado: estado, tech_acciones: acciones, tech_obs: obs, tech_responsable: `${nombre} ${apellido}`};
+                    return {...p, estado: estado, tech_acciones: acciones, tech_obs: obs, tech_responsable: `${nombre} ${apellido}`, fecha_reparacion: fechaReparacion, tecnico: tecnico};
                 }
                 return p;
             });
@@ -637,6 +702,7 @@
             document.getElementById('tech_obs').value = "";
             document.getElementById('tech_acciones').value = "";
             document.getElementById('tech_foto').value = "";
+            document.getElementById('tech_nombre_tecnico').value = "";
             signaturePad.clear();
             
             backToMenu();
@@ -722,6 +788,8 @@
                         tech_obs: d.tech_obs,
                         tech_acciones: d.tech_acciones,
                         tech_responsable: d.tech_responsable,
+                        fecha_reparacion: d.fecha_reparacion,
+                        tecnico: d.tecnico,
                         tech_foto_url: urlFoto,
                         tech_firma_url: urlFirma,
                         estado: d.estado
@@ -776,6 +844,8 @@
             <p><span class="label">Extra:</span> ${p.extra || '---'}</p>
             <hr>
             <p><span class="label">ESTADO FINAL:</span> ${p.estado}</p>
+            <p><span class="label">Fecha de Reparación:</span> ${p.fecha_reparacion || '---'}</p>
+            <p><span class="label">Técnico:</span> ${p.tecnico || '---'}</p>
             <p><span class="label">Responsable:</span> ${p.tech_responsable || '---'}</p>
             <p><span class="label">Acciones Realizadas:</span> ${p.tech_acciones || '---'}</p>
             <p><span class="label">Observaciones Técnico:</span> ${p.tech_obs || '---'}</p>
@@ -800,6 +870,8 @@
             `*Lugar:* ${p.lugar || '---'}\n` +
             `*Falla:* ${p.desperfecto}\n` +
             `*Estado:* ${p.estado}\n` +
+            `*Fecha Reparación:* ${p.fecha_reparacion || '---'}\n` +
+            `*Técnico:* ${p.tecnico || '---'}\n` +
             `*Responsable:* ${p.tech_responsable || '---'}\n` +
             `*Acciones:* ${p.tech_acciones || '---'}\n` +
             `*Observaciones:* ${p.tech_obs || '---'}\n\n` +
