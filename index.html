@@ -99,6 +99,13 @@
         }
         .card.listo { border-left-color: var(--verde); }
 
+        .orden-trabajo-dato {
+            margin-top: 6px;
+            line-height: 1.35;
+        }
+        .orden-trabajo-dato:first-child { margin-top: 0; }
+        .orden-trabajo-dato strong { color: #222; }
+
         .grupo-titulo {
             display: flex;
             align-items: center;
@@ -625,7 +632,18 @@
             const card = document.createElement('div');
             card.className = 'card';
             card.onclick = () => abrirCierreTech(p);
-            card.innerHTML = `<strong>Dispenser: ${p.dispenser_id}</strong><br><small>${p.cliente_usuario} - ${p.sector}</small>`;
+            const valor = (campo) => campo || '---';
+            card.innerHTML = `
+                <div class="orden-trabajo-dato"><strong>Fecha del pedido:</strong> ${valor(p.fecha)}</div>
+                <div class="orden-trabajo-dato"><strong>Dispenser:</strong> ${valor(p.dispenser_id)}</div>
+                <div class="orden-trabajo-dato"><strong>Usuario / Cliente:</strong> ${valor(p.cliente_usuario)}</div>
+                <div class="orden-trabajo-dato"><strong>Sector:</strong> ${valor(p.sector)}</div>
+                <div class="orden-trabajo-dato"><strong>Lugar específico:</strong> ${valor(p.lugar)}</div>
+                <div class="orden-trabajo-dato"><strong>Desperfecto:</strong> ${valor(p.desperfecto)}</div>
+                <div class="orden-trabajo-dato"><strong>Observaciones:</strong> ${valor(p.observaciones)}</div>
+                <div class="orden-trabajo-dato"><strong>Contacto:</strong> ${valor(p.contacto)}</div>
+                <div class="orden-trabajo-dato"><strong>Extra:</strong> ${valor(p.extra)}</div>
+            `;
             container.appendChild(card);
         });
     }
