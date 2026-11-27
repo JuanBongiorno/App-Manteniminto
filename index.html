@@ -400,6 +400,7 @@
     let pedidos = [];
     let currentUser = null;
     let currentPedidoId = null;
+    let currentPedidoLocalId = null;
     let currentPedidoData = null;
     let signaturePad;
 
@@ -409,7 +410,7 @@
         signaturePad.penColor = "rgb(0, 0, 0)"; // FIRMA EN NEGRO
         
         // Carga inicial forzada desde cache para que no esté vacío al abrir
-        const localData = await localforage.getItem('cache_pedidos');
+        const localData = await localforage.getItem('cache_pedidos') || [];
         if(localData) {
             pedidos = localData;
             console.log("Datos cargados desde IndexedDB al iniciar");
@@ -488,8 +489,46 @@
                 .order('fecha', { ascending: false });
             
             if (!error && data) {
-                pedidos = data;
-                await localforage.setItem('cache_pedidos', data);
+                const colaPendiente = await localforage.getItem('sync_queue') || [];
+                const cierresPendientes = colaPendiente.filter(item => item.tipo === 'CIERRE_TECNICO');
+                const idsConCierrePendiente = new Set(colaPendiente
+                    .filter(item => item.tipo === 'CIERRE_TECNICO' && item.data.id != null)
+                    .map(item => item.data.id));
+                const idsLocalesPendientes = new Set(colaPendiente
+                    .map(item => item.local_id)
+                    .filter(Boolean));
+                const localesPendientes = localData.filter(p =>
+                    (p.local_id && idsLocalesPendientes.has(p.local_id)) ||
+                    (p.id != null && idsConCierrePendiente.has(p.id))
+                );
+                const localesPorId = new Map(localesPendientes
+                    .filter(p => p.id != null)
+                    .map(p => [p.id, p]));
+                const idsRemotos = new Set(data.map(p => p.id));
+
+                pedidos = data.map(p => {
+                    const local = localesPorId.get(p.id);
+                    const cierre = cierresPendientes.find(item =>
+                        item.data.id === p.id ||
+                        (item.local_id && local && local.local_id === item.local_id)
+                    );
+                    return cierre
+                        ? {...p, ...local, ...datosLocalesCierre(cierre.data), id: p.id, local_id: cierre.local_id || local?.local_id}
+                        : idsConCierrePendiente.has(p.id) && local ? {...p, ...local} : p;
+                });
+
+                const idsNuevosPendientes = new Set(colaPendiente
+                    .filter(item => item.tipo === 'NUEVO_PEDIDO')
+                    .map(item => item.local_id)
+                    .filter(Boolean));
+                for(const local of localesPendientes) {
+                    if(local.local_id && idsNuevosPendientes.has(local.local_id) &&
+                        (local.id == null || !idsRemotos.has(local.id))) {
+                        pedidos.unshift(local);
+                    }
+                }
+
+                await localforage.setItem('cache_pedidos', pedidos);
                 renderPedidos();
                 renderPedidosTech();
             }
@@ -543,14 +582,14 @@
 
         if(!nuevo.dispenser_id || !nuevo.cliente_usuario) return alert("Faltan datos obligatorios");
         
-        // --- LOGICA OFFLINE: GUARDAR EN COLA ---
-        await agregarAColaSync('NUEVO_PEDIDO', nuevo);
+        const pedidoLocal = {...nuevo, local_id: crearIdLocal()};
+        await agregarAColaSync('NUEVO_PEDIDO', nuevo, pedidoLocal.local_id);
         
         // Actualizar vista local inmediatamente
-        pedidos.unshift(nuevo);
+        pedidos.unshift(pedidoLocal);
         await localforage.setItem('cache_pedidos', pedidos);
 
-        alert("Pedido guardado localmente. Se subirá automáticamente al detectar internet.");
+        alert("Pedido guardado en este celular. Se sincronizará cuando haya conexión.");
         document.getElementById('form-pedido').reset();
         backToMenu();
         procesarColaSync();
@@ -650,6 +689,7 @@
 
     function abrirCierreTech(p) {
         currentPedidoId = p.id;
+        currentPedidoLocalId = p.local_id || null;
         document.getElementById('info-equipo-completa').innerHTML = `
             <p><strong>DATOS DEL PEDIDO:</strong></p>
             <p>ID Dispenser: ${p.dispenser_id}</p>
@@ -693,6 +733,7 @@
 
             const reporte = {
                 id: currentPedidoId,
+                local_id: currentPedidoLocalId,
                 tech_obs: obs,
                 tech_acciones: acciones,
                 tech_responsable: `${nombre} ${apellido}`,
@@ -705,17 +746,18 @@
                 firma_nombre: `${Date.now()}_firma.png`
             };
 
-            await agregarAColaSync('CIERRE_TECNICO', reporte);
+            await agregarAColaSync('CIERRE_TECNICO', reporte, currentPedidoLocalId);
 
             pedidos = pedidos.map(p => {
-                if(p.id === currentPedidoId) {
+                if((currentPedidoId != null && p.id === currentPedidoId) ||
+                    (currentPedidoLocalId && p.local_id === currentPedidoLocalId)) {
                     return {...p, estado: estado, tech_acciones: acciones, tech_obs: obs, tech_responsable: `${nombre} ${apellido}`, fecha_reparacion: fechaReparacion, tecnico: tecnico};
                 }
                 return p;
             });
             await localforage.setItem('cache_pedidos', pedidos);
 
-            alert("Reporte guardado. Se subirá a la nube en segundo plano.");
+            alert("Reporte guardado en este celular. Se sincronizará cuando haya conexión.");
             
             document.getElementById('tech_obs').value = "";
             document.getElementById('tech_acciones').value = "";
@@ -741,9 +783,16 @@
         reader.onerror = error => reject(error);
     });
 
-    async function agregarAColaSync(tipo, data) {
+    function crearIdLocal() {
+        if(window.crypto && typeof window.crypto.randomUUID === 'function') {
+            return window.crypto.randomUUID();
+        }
+        return `local-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    }
+
+    async function agregarAColaSync(tipo, data, localId = null) {
         let cola = await localforage.getItem('sync_queue') || [];
-        cola.push({ tipo, data, timestamp: Date.now(), intentos: 0 }); 
+        cola.push({ tipo, data, local_id: localId, timestamp: Date.now(), intentos: 0, next_retry_at: 0 });
         await localforage.setItem('sync_queue', cola);
         actualizarContadorSync();
     }
@@ -757,10 +806,15 @@
         if(cola.length > 0) {
             badge.style.display = 'block';
             count.innerText = cola.length;
-            status.innerText = "Sincronizando pendientes...";
+            const ultimoError = cola[0].ultimo_error;
+            status.innerText = ultimoError
+                ? `Error al sincronizar; se reintentará (${cola.length} pendiente/s)`
+                : navigator.onLine ? "Sincronizando pendientes..." : `Sin conexión; pendientes: ${cola.length}`;
+            status.title = ultimoError || "";
         } else {
             badge.style.display = 'none';
-            status.innerText = "Sincronizado con la nube";
+            status.innerText = navigator.onLine ? "Sincronizado con la nube" : "Sin conexión";
+            status.title = "";
         }
     }
 
@@ -775,70 +829,121 @@
         isSyncing = true;
         
         // MOTOR DE SINCRONIZACION MASIVO: Mientras haya internet y elementos en cola
-        while(cola.length > 0 && navigator.onLine) {
-            const item = cola[0]; 
+        try {
+            while(cola.length > 0 && navigator.onLine) {
+                const item = cola[0];
+                if(item.next_retry_at && item.next_retry_at > Date.now()) break;
 
-            try {
-                if(item.tipo === 'NUEVO_PEDIDO') {
-                    const { error } = await _supabase.from('pedidos').insert([item.data]);
-                    if(error) throw error;
-                } 
-                else if(item.tipo === 'CIERRE_TECNICO') {
-                    const d = item.data;
-                    
-                    // 1. Subir Foto
-                    const resFoto = await fetch(d.tech_foto_base64);
-                    const blobFoto = await resFoto.blob();
-                    const { error: errF } = await _supabase.storage.from('fotos').upload(d.foto_nombre, blobFoto);
-                    // Si el error es que ya existe, lo ignoramos y seguimos
-                    if(errF && errF.message !== "The resource already exists") throw errF;
-                    const urlFoto = _supabase.storage.from('fotos').getPublicUrl(d.foto_nombre).data.publicUrl;
+                try {
+                    if(item.tipo === 'NUEVO_PEDIDO') {
+                        const { data: pedidoCreado, error } = await _supabase
+                            .from('pedidos')
+                            .insert([item.data])
+                            .select('*')
+                            .single();
+                        if(error) throw error;
+                        if(!pedidoCreado || pedidoCreado.id == null) {
+                            throw new Error("La nube no devolvió el ID del pedido creado.");
+                        }
 
-                    // 2. Subir Firma
-                    const resFirma = await fetch(d.tech_firma_base64);
-                    const blobFirma = await resFirma.blob();
-                    const { error: errS } = await _supabase.storage.from('fotos').upload(d.firma_nombre, blobFirma);
-                    if(errS && errS.message !== "The resource already exists") throw errS;
-                    const urlFirma = _supabase.storage.from('fotos').getPublicUrl(d.firma_nombre).data.publicUrl;
+                        if(item.local_id) {
+                            const cierrePendiente = cola.slice(1).find(pendiente =>
+                                pendiente.tipo === 'CIERRE_TECNICO' && pendiente.local_id === item.local_id
+                            );
+                            pedidos = pedidos.map(p => p.local_id === item.local_id
+                                ? {
+                                    ...pedidoCreado,
+                                    ...p,
+                                    ...(cierrePendiente ? datosLocalesCierre(cierrePendiente.data) : {}),
+                                    id: pedidoCreado.id,
+                                    local_id: item.local_id
+                                }
+                                : p);
+                            await localforage.setItem('cache_pedidos', pedidos);
+                            for(const pendiente of cola.slice(1)) {
+                                if(pendiente.tipo === 'CIERRE_TECNICO' && pendiente.local_id === item.local_id) {
+                                    pendiente.data.id = pedidoCreado.id;
+                                }
+                            }
+                        }
+                    } else if(item.tipo === 'CIERRE_TECNICO') {
+                        const d = item.data;
+                        if(d.id == null && item.local_id) {
+                            const cacheLocal = await localforage.getItem('cache_pedidos') || [];
+                            const pedidoLocal = cacheLocal.find(p => p.local_id === item.local_id);
+                            if(pedidoLocal && pedidoLocal.id != null) d.id = pedidoLocal.id;
+                        }
+                        if(d.id == null) {
+                            throw new Error("El pedido todavía no tiene ID de nube; se conservará el cierre en espera.");
+                        }
 
-                    // 3. Update DB
-                    const { error: eDB } = await _supabase.from('pedidos').update({
-                        tech_obs: d.tech_obs,
-                        tech_acciones: d.tech_acciones,
-                        tech_responsable: d.tech_responsable,
-                        fecha_reparacion: d.fecha_reparacion,
-                        tecnico: d.tecnico,
-                        tech_foto_url: urlFoto,
-                        tech_firma_url: urlFirma,
-                        estado: d.estado
-                    }).eq('id', d.id);
-                    
-                    if(eDB) throw eDB;
+                        const resFoto = await fetch(d.tech_foto_base64);
+                        const blobFoto = await resFoto.blob();
+                        const { error: errF } = await _supabase.storage.from('fotos').upload(d.foto_nombre, blobFoto);
+                        if(errF && errF.message !== "The resource already exists") throw errF;
+                        const urlFoto = _supabase.storage.from('fotos').getPublicUrl(d.foto_nombre).data.publicUrl;
+
+                        const resFirma = await fetch(d.tech_firma_base64);
+                        const blobFirma = await resFirma.blob();
+                        const { error: errS } = await _supabase.storage.from('fotos').upload(d.firma_nombre, blobFirma);
+                        if(errS && errS.message !== "The resource already exists") throw errS;
+                        const urlFirma = _supabase.storage.from('fotos').getPublicUrl(d.firma_nombre).data.publicUrl;
+
+                        const { data: pedidoActualizado, error: eDB } = await _supabase.from('pedidos').update({
+                            tech_obs: d.tech_obs,
+                            tech_acciones: d.tech_acciones,
+                            tech_responsable: d.tech_responsable,
+                            fecha_reparacion: d.fecha_reparacion,
+                            tecnico: d.tecnico,
+                            tech_foto_url: urlFoto,
+                            tech_firma_url: urlFirma,
+                            estado: d.estado
+                        }).eq('id', d.id).select('id').maybeSingle();
+
+                        if(eDB) throw eDB;
+                        if(!pedidoActualizado) throw new Error(`No se encontró el pedido ${d.id} para guardar el cierre.`);
+
+                        pedidos = pedidos.map(p =>
+                            (p.id === d.id || (item.local_id && p.local_id === item.local_id))
+                                ? {...p, ...datosLocalesCierre(d), tech_foto_url: urlFoto, tech_firma_url: urlFirma}
+                                : p
+                        );
+                        await localforage.setItem('cache_pedidos', pedidos);
+                    } else {
+                        throw new Error(`Tipo de operación offline desconocido: ${item.tipo}`);
+                    }
+
+                    cola.shift();
+                    await localforage.setItem('sync_queue', cola);
+                    await actualizarContadorSync();
+                    console.log("Elemento sincronizado con éxito");
+                } catch (err) {
+                    item.intentos = (item.intentos || 0) + 1;
+                    item.ultimo_error = err.message || String(err);
+                    const espera = Math.min(120000, 1000 * (2 ** Math.min(item.intentos - 1, 7)));
+                    item.next_retry_at = Date.now() + espera;
+                    cola[0] = item;
+                    await localforage.setItem('sync_queue', cola);
+                    console.error("Error de sincronización; la operación queda guardada para reintentar:", err);
+                    await actualizarContadorSync();
+                    break;
                 }
-
-                // Si tuvo éxito, eliminar de la cabeza de la cola
-                cola.shift();
-                await localforage.setItem('sync_queue', cola);
-                actualizarContadorSync();
-                console.log("Elemento subido con éxito");
-                
-            } catch (err) {
-                console.error("Error en sync de este item, lo pasamos al final:", err);
-                item.intentos = (item.intentos || 0) + 1;
-                
-                cola.shift(); // Lo quita de adelante
-                if (item.intentos < 5) {
-                    cola.push(item); // Lo manda al final para no trabar el resto
-                }
-                await localforage.setItem('sync_queue', cola);
-                
-                // Si hubo un error, rompemos el bucle para reintentar en el próximo intervalo
-                break; 
             }
+        } finally {
+            isSyncing = false;
+            await actualizarContadorSync();
         }
-        
-        isSyncing = false;
-        actualizarContadorSync();
+    }
+
+    function datosLocalesCierre(d) {
+        return {
+            tech_obs: d.tech_obs,
+            tech_acciones: d.tech_acciones,
+            tech_responsable: d.tech_responsable,
+            fecha_reparacion: d.fecha_reparacion,
+            tecnico: d.tecnico,
+            estado: d.estado
+        };
     }
 
     // --- DISEÑO DE DETALLE ---
