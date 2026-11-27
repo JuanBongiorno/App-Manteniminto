@@ -475,7 +475,7 @@
     // OPERACIONES DE DATOS
     async function cargarPedidos() {
         // Primero mostrar lo que tenemos localmente para fluidez instantánea
-        const localData = await localforage.getItem('cache_pedidos');
+        const localData = await localforage.getItem('cache_pedidos') || [];
         if(localData) {
             pedidos = localData;
             renderPedidos();
@@ -808,13 +808,15 @@
             count.innerText = cola.length;
             const ultimoError = cola[0].ultimo_error;
             status.innerText = ultimoError
-                ? `Error al sincronizar; se reintentará (${cola.length} pendiente/s)`
+                ? `Error al sincronizar: ${ultimoError}. Se reintentará (${cola.length} pendiente/s)`
                 : navigator.onLine ? "Sincronizando pendientes..." : `Sin conexión; pendientes: ${cola.length}`;
             status.title = ultimoError || "";
+            status.style.opacity = ultimoError ? '1' : '0.7';
         } else {
             badge.style.display = 'none';
             status.innerText = navigator.onLine ? "Sincronizado con la nube" : "Sin conexión";
             status.title = "";
+            status.style.opacity = '0.7';
         }
     }
 
@@ -834,6 +836,7 @@
                 const item = cola[0];
                 if(item.next_retry_at && item.next_retry_at > Date.now()) break;
 
+                let etapa = item.tipo === 'NUEVO_PEDIDO' ? 'crear pedido en la nube' : 'subir foto del equipo';
                 try {
                     if(item.tipo === 'NUEVO_PEDIDO') {
                         const { data: pedidoCreado, error } = await _supabase
@@ -879,16 +882,19 @@
 
                         const resFoto = await fetch(d.tech_foto_base64);
                         const blobFoto = await resFoto.blob();
+                        etapa = 'subir foto del equipo';
                         const { error: errF } = await _supabase.storage.from('fotos').upload(d.foto_nombre, blobFoto);
                         if(errF && errF.message !== "The resource already exists") throw errF;
                         const urlFoto = _supabase.storage.from('fotos').getPublicUrl(d.foto_nombre).data.publicUrl;
 
                         const resFirma = await fetch(d.tech_firma_base64);
                         const blobFirma = await resFirma.blob();
+                        etapa = 'subir firma';
                         const { error: errS } = await _supabase.storage.from('fotos').upload(d.firma_nombre, blobFirma);
                         if(errS && errS.message !== "The resource already exists") throw errS;
                         const urlFirma = _supabase.storage.from('fotos').getPublicUrl(d.firma_nombre).data.publicUrl;
 
+                        etapa = 'guardar solución en el pedido';
                         const { data: pedidoActualizado, error: eDB } = await _supabase.from('pedidos').update({
                             tech_obs: d.tech_obs,
                             tech_acciones: d.tech_acciones,
@@ -919,7 +925,7 @@
                     console.log("Elemento sincronizado con éxito");
                 } catch (err) {
                     item.intentos = (item.intentos || 0) + 1;
-                    item.ultimo_error = err.message || String(err);
+                    item.ultimo_error = `${etapa}: ${err.message || String(err)}`;
                     const espera = Math.min(120000, 1000 * (2 ** Math.min(item.intentos - 1, 7)));
                     item.next_retry_at = Date.now() + espera;
                     cola[0] = item;

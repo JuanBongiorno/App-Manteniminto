@@ -19,6 +19,11 @@ function createHarness({queue, cache, insertError = null, updateError = null, re
         from(table) {
             assert.equal(table, 'pedidos');
             return {
+                select() {
+                    return {
+                        order: async () => ({data: remoteData, error: null})
+                    };
+                },
                 insert(rows) {
                     return {
                         select() {
@@ -26,8 +31,7 @@ function createHarness({queue, cache, insertError = null, updateError = null, re
                                 single: async () => ({
                                     data: {...rows[0], id: 501},
                                     error: insertError
-                                }),
-                                order: async () => ({data: remoteData, error: null})
+                                })
                             };
                         }
                     };
@@ -170,6 +174,7 @@ test('keeps the offline solution visible if upload fails and stale cloud data re
     assert.equal(pedido.estado, 'VERDE');
     assert.equal(pedido.tech_acciones, 'Reparación realizada');
     assert.equal(pedido.tech_obs, 'Solución guardada offline');
+    assert.match(harness.elements['sync-status'].innerText, /guardar solución en el pedido/);
 });
 
 test('keeps a failed operation in the queue for a later retry', async () => {
@@ -189,7 +194,7 @@ test('keeps a failed operation in the queue for a later retry', async () => {
     const queue = harness.storage.get('sync_queue');
     assert.equal(queue.length, 1);
     assert.equal(queue[0].intentos, 5);
-    assert.equal(queue[0].ultimo_error, 'red no disponible');
+    assert.equal(queue[0].ultimo_error, 'crear pedido en la nube: red no disponible');
     assert.ok(queue[0].next_retry_at > Date.now());
-    assert.match(harness.elements['sync-status'].innerText, /Error al sincronizar/);
+    assert.match(harness.elements['sync-status'].innerText, /Error al sincronizar: crear pedido en la nube/);
 });
